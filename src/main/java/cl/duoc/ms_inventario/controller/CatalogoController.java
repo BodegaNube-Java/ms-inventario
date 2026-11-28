@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.UUID;
 
 @RestController
-@RequestMapping("/catalogo")
+@RequestMapping("/api/v1/catalogo")
 @RequiredArgsConstructor
 public class CatalogoController {
 
