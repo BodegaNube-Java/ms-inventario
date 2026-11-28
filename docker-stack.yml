@@ -1,0 +1,79 @@
+# Stack de ms-inventario para Docker Swarm.
+# Desplegar: ./scripts/swarm.sh deploy <imagen:tag>
+# Variables opcionales:
+#   APP_IMAGE     imagen a desplegar (default: ultima publicada)
+#   APP_REPLICAS  numero de replicas (default: 2)
+services:
+  ms-inventario:
+    image: ${APP_IMAGE:-ghcr.io/bodeganube-java/ms-inventario:latest}
+    environment:
+      DB_URL: jdbc:postgresql://inventario-db:5432/inventario_db
+      DB_USER: bodeganube
+    secrets:
+      - DB_PASSWORD
+    ports:
+      - target: 8083
+        published: 8083
+        protocol: tcp
+        mode: ingress          # routing mesh: cualquier nodo atiende el puerto
+    networks:
+      - backend
+    deploy:
+      mode: replicated
+      replicas: ${APP_REPLICAS:-2}
+      update_config:
+        parallelism: 1         # actualiza una replica a la vez
+        order: start-first     # levanta la nueva antes de bajar la vieja: sin caida
+        failure_action: rollback
+        monitor: 30s           # si la nueva falla el healthcheck en 30s, vuelve atras
+        delay: 10s
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+      restart_policy:
+        condition: on-failure
+        delay: 5s              # si la BD aun no arranca, reintenta hasta conectar
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+        reservations:
+          memory: 256M
+
+  inventario-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: inventario_db
+      POSTGRES_USER: bodeganube
+      POSTGRES_PASSWORD_FILE: /run/secrets/DB_PASSWORD
+    secrets:
+      - DB_PASSWORD
+    volumes:
+      - inventario-pgdata:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bodeganube -d inventario_db"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      replicas: 1              # una sola: el volumen es local a un nodo
+      placement:
+        constraints:
+          - node.role == manager  # fija la BD al manager para que siempre encuentre su volumen
+      restart_policy:
+        condition: on-failure
+
+networks:
+  backend:
+    driver: overlay
+
+volumes:
+  inventario-pgdata:
+
+# Se crea una vez con: ./scripts/swarm.sh secrets
+secrets:
+  DB_PASSWORD:
+    external: true
+    name: inventario_db_password
