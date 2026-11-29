@@ -1,30 +1,393 @@
 openapi: 3.0.3
 info:
   title: ms-inventario
-  description: Microservicio de inventario de BodegaNube.
+  description: |
+    Microservicio de catálogo e inventario de BodegaNube.
+    El servicio no valida JWT: la autenticación la hace el API Gateway.
   version: 1.0.0
 servers:
-  - url: /inventario
+  - url: http://localhost:8083
+    description: Local
+tags:
+  - name: catalogo
+    description: Productos del catálogo.
+  - name: inventario
+    description: Stock y reservas.
 paths:
-  /productos:
+  /api/v1/catalogo:
     get:
-      summary: Lista el catálogo de productos y su stock disponible.
-      security:
-        - bearerAuth: []
+      tags: [catalogo]
+      summary: Lista los productos activos con su stock.
       responses:
         "200":
           description: Listado de productos.
-  /reservas:
-    post:
-      summary: Verifica y reserva stock para una orden (uso interno).
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProductoResponse"
+
+  /api/v1/catalogo/{productoId}:
+    get:
+      tags: [catalogo]
+      summary: Obtiene un producto por su id.
+      parameters:
+        - $ref: "#/components/parameters/ProductoId"
       responses:
         "200":
-          description: Stock reservado.
+          description: Producto encontrado.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductoResponse"
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+
+  /api/v1/catalogo/productos:
+    post:
+      tags: [catalogo]
+      summary: Crea un producto con su stock inicial.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductoRequest"
+      responses:
+        "201":
+          description: Producto creado.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductoResponse"
+        "400":
+          $ref: "#/components/responses/DatosInvalidos"
+        "409":
+          description: El SKU ya existe.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/catalogo/productos/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags: [catalogo]
+      summary: Actualiza nombre, descripción y precio de un producto.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProductoUpdateRequest"
+      responses:
+        "200":
+          description: Producto actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductoResponse"
+        "400":
+          $ref: "#/components/responses/DatosInvalidos"
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+    delete:
+      tags: [catalogo]
+      summary: Desactiva un producto (borrado lógico).
+      responses:
+        "204":
+          description: Producto desactivado.
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+
+  /api/v1/inventario/{productoId}:
+    get:
+      tags: [inventario]
+      summary: Consulta el stock de un producto.
+      parameters:
+        - $ref: "#/components/parameters/ProductoId"
+      responses:
+        "200":
+          description: Stock del producto.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductoResponse"
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
+
+  /api/v1/inventario/reservar:
+    post:
+      tags: [inventario]
+      summary: Reserva stock para una orden (uso interno de ms-ordenes).
+      description: |
+        Es todo o nada: si falta stock de algún item, no se reserva ninguno.
+        Es idempotente: repetir la misma orden devuelve la reserva existente.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReservarStockRequest"
+      responses:
+        "200":
+          description: Stock reservado (o ya estaba reservado).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservaResponse"
+        "400":
+          $ref: "#/components/responses/DatosInvalidos"
+        "404":
+          $ref: "#/components/responses/NoEncontrado"
         "409":
           description: Stock insuficiente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorStockInsuficiente"
+
+  /api/v1/inventario/{productoId}/descuento:
+    patch:
+      tags: [inventario]
+      summary: Confirma el descuento de stock al hacer el picking físico (OPERARIO).
+      parameters:
+        - $ref: "#/components/parameters/ProductoId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DescuentoRequest"
+      responses:
+        "204":
+          description: Descuento confirmado (o ya estaba confirmado).
+        "400":
+          $ref: "#/components/responses/DatosInvalidos"
+        "404":
+          description: No existe una reserva para esa orden y producto.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/inventario/reservas/{ordenId}:
+    delete:
+      tags: [inventario]
+      summary: Libera las reservas de una orden cancelada.
+      parameters:
+        - name: ordenId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Reservas liberadas (si no había ninguna, igual responde 204).
+
 components:
-  securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
+  parameters:
+    ProductoId:
+      name: productoId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    NoEncontrado:
+      description: Producto no encontrado.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    DatosInvalidos:
+      description: Datos inválidos.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorValidacion"
+
+  schemas:
+    ProductoRequest:
+      type: object
+      required: [sku, nombre, precio, cantidadInicial]
+      properties:
+        sku:
+          type: string
+          maxLength: 50
+          example: CAF-001
+        nombre:
+          type: string
+          maxLength: 200
+          example: Café en grano 1kg
+        descripcion:
+          type: string
+          example: Tostado medio
+        precio:
+          type: number
+          minimum: 0
+          example: 12990
+        cantidadInicial:
+          type: integer
+          minimum: 0
+          example: 50
+
+    ProductoUpdateRequest:
+      type: object
+      required: [nombre, precio]
+      properties:
+        nombre:
+          type: string
+          example: Café en grano 1kg
+        descripcion:
+          type: string
+        precio:
+          type: number
+          minimum: 0.01
+          example: 13990
+
+    ProductoResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        sku:
+          type: string
+        nombre:
+          type: string
+        descripcion:
+          type: string
+        precio:
+          type: number
+        cantidadDisponible:
+          type: integer
+        cantidadReservada:
+          type: integer
+        activo:
+          type: boolean
+
+    ItemReservaRequest:
+      type: object
+      required: [productoId, cantidad]
+      properties:
+        productoId:
+          type: string
+          format: uuid
+        cantidad:
+          type: integer
+          minimum: 1
+          example: 2
+
+    ReservarStockRequest:
+      type: object
+      required: [ordenId, items]
+      properties:
+        ordenId:
+          type: string
+          format: uuid
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ItemReservaRequest"
+
+    ItemReservaResponse:
+      type: object
+      properties:
+        productoId:
+          type: string
+          format: uuid
+        cantidad:
+          type: integer
+
+    ReservaResponse:
+      type: object
+      properties:
+        ordenId:
+          type: string
+          format: uuid
+        estado:
+          type: string
+          enum: [RESERVADA, CONFIRMADA, LIBERADA]
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ItemReservaResponse"
+
+    DescuentoRequest:
+      type: object
+      required: [ordenId]
+      properties:
+        ordenId:
+          type: string
+          format: uuid
+
+    ItemFaltante:
+      type: object
+      properties:
+        productoId:
+          type: string
+          format: uuid
+        solicitado:
+          type: integer
+        disponible:
+          type: integer
+
+    Error:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+          example: 404
+        error:
+          type: string
+
+    ErrorValidacion:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+          example: 400
+        error:
+          type: string
+          example: Datos invalidos
+        detalles:
+          type: object
+          additionalProperties:
+            type: string
+          example:
+            sku: El SKU es obligatorio
+
+    ErrorStockInsuficiente:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        status:
+          type: integer
+          example: 409
+        error:
+          type: string
+          example: Stock insuficiente
+        faltantes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ItemFaltante"
