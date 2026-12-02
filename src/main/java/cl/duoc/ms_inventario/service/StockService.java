@@ -1,4 +1,5 @@
 package cl.duoc.ms_inventario.service;
+
 import cl.duoc.ms_inventario.dto.*;
 import cl.duoc.ms_inventario.exception.ProductoNoEncontradoException;
 import cl.duoc.ms_inventario.exception.StockInsuficienteException;
@@ -38,14 +39,17 @@ public class StockService {
     @Transactional
     public ReservaResponse reservar(ReservarStockRequest request) {
 
-        // 1. Idempotencia: si TODOS los items ya estan reservados, devolver lo existente
-        List<Reserva> existentes = reservaRepository.findByOrdenId(request.ordenId());
-        if (existentes.size() == request.items().size()) {
+        // 1. Idempotencia: solo cuentan las reservas activas.
+        // Una LIBERADA (por compensacion) se vuelve a reservar
+        List<Reserva> activas = reservaRepository.findByOrdenId(request.ordenId()).stream()
+                .filter(r -> r.getEstado() != EstadoReserva.LIBERADA)
+                .toList();
+        if (activas.size() == request.items().size()) {
             log.info("Reserva ya existente para orden {} - respuesta idempotente", request.ordenId());
-            return ReservaResponse.desde(request.ordenId(), existentes);
+            return ReservaResponse.desde(request.ordenId(), activas);
         }
 
-        // 2. Verificar disponibilidad de TODO antes de descontar nada
+        // 2. Verificar disponibilidad solo de lo que falta reservar
         List<ItemFaltante> faltantes = new ArrayList<>();
         List<Stock> stocksBloqueados = new ArrayList<>();
 
@@ -53,12 +57,14 @@ public class StockService {
             Stock stock = stockRepository.findByProductoIdConBloqueo(item.productoId())
                     .orElseThrow(() -> ProductoNoEncontradoException.porId(item.productoId()));
 
-            if (!stock.hayDisponible(item.cantidad())) {
+            boolean yaActiva = activas.stream()
+                    .anyMatch(r -> r.getProductoId().equals(item.productoId()));
+
+            if (!yaActiva && !stock.hayDisponible(item.cantidad())) {
                 faltantes.add(new ItemFaltante(
                         item.productoId(),
                         item.cantidad(),
-                        stock.getCantidadDisponible()
-                ));
+                        stock.getCantidadDisponible()));
             }
             stocksBloqueados.add(stock);
         }
@@ -75,11 +81,11 @@ public class StockService {
             ItemReservaRequest item = request.items().get(i);
             Stock stock = stocksBloqueados.get(i);
 
-            // Puede existir ya este item puntual aunque no estuvieran todos
             Optional<Reserva> yaExiste = reservaRepository
                     .findByOrdenIdAndProductoId(request.ordenId(), item.productoId());
 
-            if (yaExiste.isPresent()) {
+            // Ya reservada o confirmada: no se descuenta de nuevo
+            if (yaExiste.isPresent() && yaExiste.get().getEstado() != EstadoReserva.LIBERADA) {
                 reservas.add(yaExiste.get());
                 continue;
             }
@@ -87,12 +93,13 @@ public class StockService {
             stock.reservar(item.cantidad());
             stockRepository.save(stock);
 
-            Reserva reserva = Reserva.builder()
+            // Si estaba LIBERADA se reutiliza la fila (unica por orden + producto)
+            Reserva reserva = yaExiste.orElseGet(() -> Reserva.builder()
                     .ordenId(request.ordenId())
                     .productoId(item.productoId())
-                    .cantidad(item.cantidad())
-                    .estado(EstadoReserva.RESERVADA)
-                    .build();
+                    .build());
+            reserva.setCantidad(item.cantidad());
+            reserva.setEstado(EstadoReserva.RESERVADA);
 
             reservas.add(reservaRepository.save(reserva));
         }
